@@ -673,8 +673,22 @@ func (screen *BrowserScreen) drawRightPane(style Style) {
 			screen.rightViewPort.scrollRow = maxScroll
 		}
 		if len(screen.rightPaneBuffer) > 0 {
-			for k, v := range screen.rightPaneBuffer[screen.rightViewPort.scrollRow:] {
-				termboxUtil.DrawStringAtPoint(v.Text, startX, (startY + k - 1), v.Fg, v.Bg)
+			currentY := startY - 1
+			for _, v := range screen.rightPaneBuffer[screen.rightViewPort.scrollRow:] {
+				// Wrap long lines to fit within the right pane width
+				wrappedLines := wrapText(v.Text, screen.rightViewPort.bytesPerRow-2)
+				for _, line := range wrappedLines {
+					termboxUtil.DrawStringAtPoint(line, startX, currentY, v.Fg, v.Bg)
+					currentY++
+					// Stop if we've filled the visible area
+					if currentY-startY+1 > screen.rightViewPort.numberOfRows {
+						break
+					}
+				}
+				// Stop if we've filled the visible area
+				if currentY-startY+1 > screen.rightViewPort.numberOfRows {
+					break
+				}
 			}
 		}
 	}
@@ -700,6 +714,49 @@ func formatValueJSON(val []byte) ([]byte, error) {
 		return val, err
 	}
 	return out, nil
+}
+
+// wrapText wraps a string to fit within maxWidth, returning multiple lines if needed
+// It preserves indentation for wrapped lines and tries to break at natural break points
+func wrapText(s string, maxWidth int) []string {
+	var result []string
+
+	for len(s) > 0 {
+		if len(s) <= maxWidth {
+			result = append(result, s)
+			break
+		}
+
+		// Try to find a natural break point within the maxWidth
+		breakPoint := maxWidth
+		// Look for space, comma, or other natural break points
+		minBreak := maxWidth / 2
+		if minBreak < 10 {
+			minBreak = 10
+		}
+		for i := maxWidth - 1; i > minBreak; i-- {
+			if s[i] == ' ' || s[i] == ',' || s[i] == '{' || s[i] == '[' || s[i] == '}' || s[i] == ']' {
+				breakPoint = i + 1
+				break
+			}
+		}
+
+		// If no natural break point found, just break at maxWidth
+		if breakPoint == maxWidth {
+			breakPoint = maxWidth
+		}
+
+		result = append(result, s[:breakPoint])
+
+		// Prepare next line with preserved indentation
+		remaining := strings.TrimLeft(s[breakPoint:], " ")
+		// Count leading whitespace in original string to preserve indentation
+		indentLen := len(s[breakPoint:]) - len(remaining)
+		indent := strings.Repeat(" ", indentLen)
+		s = indent + remaining
+	}
+
+	return result
 }
 
 func (screen *BrowserScreen) bucketToLines(bkt *BoltBucket, style Style) []Line {
