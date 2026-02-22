@@ -12,7 +12,8 @@ func stringify(v []byte) string {
 	if utf8.Valid(v) {
 		ok := true
 		for _, r := range string(v) {
-			if r < 0x20 {
+			if r < 0x20 && r != '\t' && r != '\n' && r != '\r' {
+				// Reject control characters except tab, newline, and carriage return
 				ok = false
 				break
 			} else if r >= 0x7f && r <= 0x9f {
