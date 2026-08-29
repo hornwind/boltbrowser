@@ -138,6 +138,12 @@ func (screen *BrowserScreen) handleBrowseKeyEvent(event termbox.Event) int {
 	} else if event.Ch == 'K' {
 		screen.moveRightPaneUp()
 
+	} else if event.Key == termbox.KeyPgdn {
+		screen.moveRightPanePageDown()
+
+	} else if event.Key == termbox.KeyPgup {
+		screen.moveRightPanePageUp()
+
 	} else if event.Ch == 'p' {
 		// p creates a new pair at the current level
 		screen.startInsertItem(typePair)
@@ -516,6 +522,17 @@ func (screen *BrowserScreen) moveRightPaneDown() bool {
 	screen.rightViewPort.scrollRow++
 	return true
 }
+func (screen *BrowserScreen) moveRightPanePageUp() bool {
+	screen.rightViewPort.scrollRow -= screen.rightViewPort.numberOfRows
+	if screen.rightViewPort.scrollRow < 0 {
+		screen.rightViewPort.scrollRow = 0
+	}
+	return true
+}
+func (screen *BrowserScreen) moveRightPanePageDown() bool {
+	screen.rightViewPort.scrollRow += screen.rightViewPort.numberOfRows
+	return true
+}
 
 func (screen *BrowserScreen) performLayout() {}
 
@@ -665,26 +682,20 @@ func (screen *BrowserScreen) drawRightPane(style Style) {
 
 		startX := (w / 2) + 2
 		startY := 3
-		maxScroll := len(screen.rightPaneBuffer) - screen.rightViewPort.numberOfRows
+		// Scroll in wrapped physical rows, not logical lines
+		rows := wrapPaneLines(screen.rightPaneBuffer, screen.rightViewPort.bytesPerRow-2)
+		maxScroll := len(rows) - screen.rightViewPort.numberOfRows
 		if maxScroll < 0 {
 			maxScroll = 0
 		}
 		if screen.rightViewPort.scrollRow > maxScroll {
 			screen.rightViewPort.scrollRow = maxScroll
 		}
-		if len(screen.rightPaneBuffer) > 0 {
+		if len(rows) > 0 {
 			currentY := startY - 1
-			for _, v := range screen.rightPaneBuffer[screen.rightViewPort.scrollRow:] {
-				// Wrap long lines to fit within the right pane width
-				wrappedLines := wrapText(v.Text, screen.rightViewPort.bytesPerRow-2)
-				for _, line := range wrappedLines {
-					termboxUtil.DrawStringAtPoint(line, startX, currentY, v.Fg, v.Bg)
-					currentY++
-					// Stop if we've filled the visible area
-					if currentY-startY+1 > screen.rightViewPort.numberOfRows {
-						break
-					}
-				}
+			for _, v := range rows[screen.rightViewPort.scrollRow:] {
+				termboxUtil.DrawStringAtPoint(v.Text, startX, currentY, v.Fg, v.Bg)
+				currentY++
 				// Stop if we've filled the visible area
 				if currentY-startY+1 > screen.rightViewPort.numberOfRows {
 					break
@@ -757,6 +768,18 @@ func wrapText(s string, maxWidth int) []string {
 	}
 
 	return result
+}
+
+// wrapPaneLines wraps each logical line to fit within maxWidth,
+// carrying the line's colors onto every wrapped row
+func wrapPaneLines(buffer []Line, maxWidth int) []Line {
+	var ret []Line
+	for _, v := range buffer {
+		for _, s := range wrapText(v.Text, maxWidth) {
+			ret = append(ret, Line{s, v.Fg, v.Bg})
+		}
+	}
+	return ret
 }
 
 func (screen *BrowserScreen) bucketToLines(bkt *BoltBucket, style Style) []Line {

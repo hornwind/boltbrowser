@@ -97,6 +97,8 @@ func (screen *AboutScreen) drawScreen(style Style) {
 		{"l,→", "open item"},
 		{"J", "scroll right pane down"},
 		{"K", "scroll right pane up"},
+		{"PgDn", "page right pane down"},
+		{"PgUp", "page right pane up"},
 		{"", ""},
 		{"g", "goto top"},
 		{"G", "goto bottom"},
