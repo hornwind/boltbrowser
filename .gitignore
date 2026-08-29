@@ -9,6 +9,8 @@
 # Folders
 _obj
 _test
+features
+.thoughts
 
 # Architecture specific extensions/prefixes
 *.[568vq]

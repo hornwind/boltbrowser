@@ -30,6 +30,7 @@ type BrowserScreen struct {
 	rightViewPort  ViewPort
 	queuedCommand  string
 	currentPath    []string
+	lastBuiltPath  []string
 	currentType    int
 	message        string
 	filter         string
@@ -41,6 +42,8 @@ type BrowserScreen struct {
 
 	leftPaneBuffer  []Line
 	rightPaneBuffer []Line
+
+	sizeProvider func() (int, int)
 }
 
 /*
@@ -668,12 +671,43 @@ func (screen *BrowserScreen) buildRightPane(style Style) {
 	}
 }
 
+// terminalSize reports the terminal geometry for the right pane.
+// The provider is optional: nil means "ask the real terminal", so
+// screens built as bare literals keep production behavior.
+func (screen *BrowserScreen) terminalSize() (int, int) {
+	if screen.sizeProvider != nil {
+		return screen.sizeProvider()
+	}
+	return termbox.Size()
+}
+
+// resetRightPaneScrollOnItemChange zeroes the right-pane scroll offset
+// when the cursor moved to a different item since the last build. Called
+// at the top of every right-pane draw, before any width-dependent work,
+// so every navigation path passes through it. Touches only screen
+// fields: no database, no terminal.
+func (screen *BrowserScreen) resetRightPaneScrollOnItemChange() {
+	if !comparePaths(screen.lastBuiltPath, screen.currentPath) {
+		screen.rightViewPort.scrollRow = 0
+		screen.lastBuiltPath = screen.currentPath
+	}
+}
+
 func (screen *BrowserScreen) drawRightPane(style Style) {
+	screen.resetRightPaneScrollOnItemChange() // before the build, before the width gate
 	screen.buildRightPane(style)
-	w, h := termbox.Size()
+	w, h := screen.terminalSize()
 	if w > 80 {
 		screen.rightViewPort.bytesPerRow = w / 2
-		screen.rightViewPort.numberOfRows = h - 2
+		// Content capacity: rows between the separator (row 1) and the
+		// footer (row h-1). Floor at zero so degenerate terminals render
+		// nothing and the page moves (which add/subtract this value)
+		// become no-ops instead of inverting.
+		capacity := h - 3
+		if capacity < 0 {
+			capacity = 0
+		}
+		screen.rightViewPort.numberOfRows = capacity
 		// Screen is wide enough, split it
 		termboxUtil.FillWithChar('=', 0, 1, w, 1, style.defaultFg, style.defaultBg)
 		termboxUtil.FillWithChar('|', (w / 2), screen.rightViewPort.firstRow-1, (w / 2), h, style.defaultFg, style.defaultBg)
@@ -681,26 +715,16 @@ func (screen *BrowserScreen) drawRightPane(style Style) {
 		termboxUtil.FillWithChar(' ', (w/2)+1, screen.rightViewPort.firstRow+2, w, h, style.defaultFg, style.defaultBg)
 
 		startX := (w / 2) + 2
-		startY := 3
-		// Scroll in wrapped physical rows, not logical lines
-		rows := wrapPaneLines(screen.rightPaneBuffer, screen.rightViewPort.bytesPerRow-2)
-		maxScroll := len(rows) - screen.rightViewPort.numberOfRows
-		if maxScroll < 0 {
-			maxScroll = 0
-		}
-		if screen.rightViewPort.scrollRow > maxScroll {
-			screen.rightViewPort.scrollRow = maxScroll
-		}
-		if len(rows) > 0 {
-			currentY := startY - 1
-			for _, v := range rows[screen.rightViewPort.scrollRow:] {
-				termboxUtil.DrawStringAtPoint(v.Text, startX, currentY, v.Fg, v.Bg)
-				currentY++
-				// Stop if we've filled the visible area
-				if currentY-startY+1 > screen.rightViewPort.numberOfRows {
-					break
-				}
-			}
+		rows, offset := scrollRows(screen.rightPaneBuffer,
+			screen.rightViewPort.bytesPerRow-2,
+			capacity,
+			screen.rightViewPort.scrollRow)
+		screen.rightViewPort.scrollRow = offset
+		// Content starts directly below the separator; the core bounds
+		// the row count to the capacity, so the footer row is never written.
+		startY := 2
+		for i, v := range rows {
+			termboxUtil.DrawStringAtPoint(v.Text, startX, startY+i, v.Fg, v.Bg)
 		}
 	}
 }
@@ -770,16 +794,58 @@ func wrapText(s string, maxWidth int) []string {
 	return result
 }
 
-// wrapPaneLines wraps each logical line to fit within maxWidth,
-// carrying the line's colors onto every wrapped row
-func wrapPaneLines(buffer []Line, maxWidth int) []Line {
-	var ret []Line
-	for _, v := range buffer {
-		for _, s := range wrapText(v.Text, maxWidth) {
-			ret = append(ret, Line{s, v.Fg, v.Bg})
+// scrollRows selects the wrapped rows the right pane should render and
+// returns them together with the corrected scroll offset.
+//
+// The walk is lazy: each logical line is expanded to wrapped rows only
+// when reached, and the total row count is discovered only if the buffer
+// runs out before a full page is collected - in that case the offset
+// snaps to the last full page (total - capacity, floored at zero) and
+// the final page is collected with a second bounded walk.
+//
+// width must be positive (the underlying wrap loops at zero and faults
+// at negative); capacity may be zero (nothing is walked, offset untouched).
+func scrollRows(buffer []Line, width int, capacity int, offset int) ([]Line, int) {
+	if capacity <= 0 {
+		return nil, offset
+	}
+	rows, filled, total := collectRows(buffer, width, capacity, offset)
+	if filled {
+		return rows, offset
+	}
+	newOffset := total - capacity
+	if newOffset < 0 {
+		newOffset = 0
+	}
+	if newOffset == offset {
+		return rows, offset
+	}
+	rows, _, _ = collectRows(buffer, width, capacity, newOffset)
+	return rows, newOffset
+}
+
+// collectRows walks the logical buffer, expanding each line with wrapText
+// on demand. It skips the first `offset` physical rows and collects at
+// most `capacity` rows, each carrying its source line's colors. It also
+// counts every physical row it passes, so an exhausted walk yields the
+// buffer's total wrapped-row count; a filled page stops the walk early
+// (the caller does not need the total then).
+func collectRows(buffer []Line, width int, capacity int, offset int) (rows []Line, filled bool, total int) {
+	skipped := 0
+	for _, line := range buffer {
+		for _, s := range wrapText(line.Text, width) {
+			total++
+			if skipped < offset {
+				skipped++
+				continue
+			}
+			rows = append(rows, Line{s, line.Fg, line.Bg})
+			if len(rows) == capacity {
+				return rows, true, total
+			}
 		}
 	}
-	return ret
+	return rows, false, total
 }
 
 func (screen *BrowserScreen) bucketToLines(bkt *BoltBucket, style Style) []Line {
